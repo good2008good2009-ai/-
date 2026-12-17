@@ -1,0 +1,73 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>MATRIX NAVI</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+html,body{height:100%;margin:0;background:#000;color:#0f6;font-family:ui-monospace,Menlo,monospace}
+body{display:flex;flex-direction:column}
+#top{padding:calc(env(safe-area-inset-top) + 8px) 8px 8px;border-bottom:1px solid #0f6}
+form,#bar{display:flex;gap:6px}
+input{flex:1;min-width:0;font:16px inherit;background:#001a08;color:#cfc;border:1px solid #0f6;padding:10px}
+button{font:inherit;background:#001a08;color:#0f6;border:1px solid #0f6;padding:10px 12px}
+#list button{display:block;width:100%;text-align:left;margin-top:4px;font-size:12px}
+#guide{font-size:20px;color:#efe;text-shadow:0 0 8px #0f6;margin-top:8px}
+#sum{font-size:12px}
+#map{flex:1;background:#000}
+.leaflet-tile{filter:grayscale(1) invert(1) brightness(.9) sepia(1) hue-rotate(70deg) saturate(5)}
+#bar{padding:8px 8px calc(env(safe-area-inset-bottom) + 8px)}
+#bar button{flex:1}
+.leaflet-control-attribution{background:#000c!important;color:#0a5!important}
+.leaflet-control-attribution a{color:#0f6!important}
+</style></head><body>
+<div id="top"><form><input id="q" placeholder="行き先（住所・施設名）" enterkeyhint="search"><button>検索</button></form>
+<div id="list"></div><div id="guide" aria-live="polite">行き先を入力せよ</div><div id="sum"></div></div>
+<div id="map"></div>
+<div id="bar"><button id="me">現在地を追う</button><button id="voice">音声 ON</button><button id="stop">案内終了</button></div>
+<script>
+const $=s=>document.querySelector(s);
+const map=L.map('map',{zoomControl:false}).setView([35.01,135.86],13);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> / OSRM'}).addTo(map);
+let pos,me,line,dest,goal,steps=[],idx=0,follow=true,voice=true,last=0,said='';
+const say=t=>{if(!voice||t===said)return;said=t;const u=new SpeechSynthesisUtterance(t);u.lang='ja-JP';speechSynthesis.speak(u)};
+const guide=t=>$('#guide').textContent=t;
+const M={left:'左折','right':'右折','slight left':'斜め左','slight right':'斜め右','sharp left':'大きく左','sharp right':'大きく右',straight:'直進',uturn:'Uターン'};
+function text(s){const t=s.maneuver.type,d=M[s.maneuver.modifier]||'道なり';
+if(t==='arrive')return '目的地';if(t.includes('roundabout')||t==='rotary')return '環状交差点';
+return d+(s.name?'（'+s.name+'）':'')}
+const fmt=m=>m<1000?Math.round(m/10)*10+'m':(m/1000).toFixed(1)+'km';
+async function route(){if(!pos||!dest)return;last=Date.now();const target=dest;
+try{const r=await(await fetch(`https://router.project-osrm.org/route/v1/driving/${pos.lng},${pos.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson&steps=true`)).json();
+if(target!==dest)return;const R=r.routes[0];line&&line.remove();
+line=L.polyline(R.geometry.coordinates.map(c=>[c[1],c[0]]),{color:'#eaffea',weight:6}).addTo(map);
+steps=R.legs[0].steps;idx=1;$('#sum').textContent=`全${fmt(R.distance)}・約${Math.ceil(R.duration/60)}分（渋滞は考慮なし）`;update()}
+catch(e){guide('経路を取得できません。「検索」からやり直してください')}}
+function offRoute(){const p=map.project(pos,18),a=line.getLatLngs().map(x=>map.project(x,18));let min=1e12;
+for(let i=1;i<a.length;i++)min=Math.min(min,L.LineUtil.pointToSegmentDistance(p,a[i-1],a[i]));
+return min*156543*Math.cos(pos.lat*Math.PI/180)/2**18}
+function update(){if(!dest||!steps.length)return;
+if(pos.distanceTo(dest)<30){guide('目的地に到着');say('目的地に到着しました');dest=null;return}
+const s=steps[idx];if(!s)return;const d=pos.distanceTo([s.maneuver.location[1],s.maneuver.location[0]]);
+guide(fmt(d)+'先 '+text(s));
+if(d<300&&d>80)say('まもなく'+text(s));
+if(d<30&&idx<steps.length-1)idx++;
+else if(offRoute()>70&&Date.now()-last>15000)route()}
+navigator.geolocation.watchPosition(g=>{pos=L.latLng(g.coords.latitude,g.coords.longitude);
+me=me?me.setLatLng(pos):L.circleMarker(pos,{radius:9,color:'#fff',fillColor:'#0f6',fillOpacity:1}).addTo(map);
+if(follow)map.setView(pos,Math.max(map.getZoom(),16));
+if(dest&&!steps.length&&Date.now()-last>15000)route();else if(line)update()},
+()=>guide('位置情報を許可してください'),{enableHighAccuracy:true});
+$('form').onsubmit=async e=>{e.preventDefault();const q=$('#q').value.trim();if(!q)return;$('#q').blur();guide('検索中…');
+try{const r=await(await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=4&countrycodes=jp&accept-language=ja&q='+encodeURIComponent(q))).json();
+$('#list').replaceChildren(...r.map(x=>{const b=document.createElement('button');b.textContent=x.display_name;b.onclick=()=>start(L.latLng(+x.lat,+x.lon));return b}));
+guide(r.length?'候補を選べ':'見つかりません。住所で試してください')}catch(e){guide('検索できません。通信を確認してください')}};
+function start(d){end();dest=d;follow=true;goal=L.circleMarker(d,{radius:10,color:'#f33'}).addTo(map);
+guide(pos?'経路を解析中…':'現在地を取得中…');say('案内を開始します');route();
+navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{})}
+function end(){dest=null;steps=[];said='';line&&line.remove();goal&&goal.remove();line=goal=null;$('#list').replaceChildren();$('#sum').textContent='';guide('行き先を入力せよ')}
+$('#stop').onclick=end;
+map.on('dragstart',()=>follow=false);
+$('#me').onclick=()=>{follow=true;pos&&map.setView(pos,17)};
+$('#voice').onclick=e=>{voice=!voice;e.target.textContent='音声 '+(voice?'ON':'OFF');voice||speechSynthesis.cancel()};
+</script></body></html>
